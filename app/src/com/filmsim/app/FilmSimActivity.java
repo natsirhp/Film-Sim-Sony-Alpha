@@ -9,6 +9,8 @@ import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import android.graphics.Matrix;
 import android.hardware.Camera;
+import android.graphics.Paint;
+import android.util.TypedValue;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Environment;
@@ -21,6 +23,9 @@ import android.view.View;
 import android.view.ViewGroup;
 import android.widget.ImageView;
 import android.widget.RelativeLayout;
+import android.text.SpannableString;
+import android.text.Spanned;
+import android.text.style.ForegroundColorSpan;
 import android.widget.TextView;
 
 import com.sony.scalar.graphics.OptimizedImage;
@@ -73,8 +78,10 @@ public class FilmSimActivity extends Activity implements SurfaceHolder.Callback,
     private SurfaceView surfaceView;
     private SurfaceHolder surfaceHolder;
     private boolean surfaceReady;
-    private TextView filmBar, exposureBar, picker, message, keyInfo;
-    private View pickerPanel;
+    private TextView filmBar, filmName, message, keyInfo;
+    private SpreadBar exposureBar;
+    private View bottomBar;
+    private MenuView pickerPanel;
 
     private CameraEx camera;
     private boolean takingPicture;
@@ -92,8 +99,8 @@ public class FilmSimActivity extends Activity implements SurfaceHolder.Callback,
             "Light leak", "Copy size", "Front dial", "Rear dial", "RAW format"};
     private static final int ROW_BRAND = 0, ROW_FILM = 1, ROW_STRENGTH = 2, ROW_WB = 3, ROW_KELVIN = 4, ROW_DRO = 5,
             ROW_HALATION = 6, ROW_GRAIN = 7, ROW_LEAK = 8, ROW_SIZE = 9, ROW_FRONT = 10, ROW_REAR = 11, ROW_RAW = 12;
-    /** Rows of the menu shown at once, so most of the picture stays visible while changing films. */
-    private static final int MENU_WINDOW = 5;
+    /** Rows shown at once: few while the choice changes the picture, more on the full screen menu. */
+    private static final int COMPACT_ROWS = 3, FULL_ROWS = 7;
     // What a dial does. Default: front = ISO, rear = shutter speed in S/M and exposure compensation in P/A.
     private static final String[] TURN_NAMES = {"Default", "Aperture", "Shutter speed", "ISO", "Exposure comp", "Film"};
     private static final int TURN_DEFAULT = 0, TURN_APERTURE = 1, TURN_SHUTTER = 2, TURN_ISO = 3, TURN_EV = 4, TURN_FILM = 5;
@@ -217,6 +224,8 @@ public class FilmSimActivity extends Activity implements SurfaceHolder.Callback,
     private String pendingFilmKey;
     private Thread customLoader;
     private long exitConfirmUntil;
+    private long lastMenuPress;
+    private static final long DOUBLE_PRESS_MS = 450;
 
     private FileWriter log;
 
@@ -229,9 +238,10 @@ public class FilmSimActivity extends Activity implements SurfaceHolder.Callback,
         surfaceHolder.setType(SurfaceHolder.SURFACE_TYPE_PUSH_BUFFERS);
         surfaceHolder.addCallback(this);
         filmBar = (TextView) findViewById(R.id.filmBar);
-        exposureBar = (TextView) findViewById(R.id.exposureBar);
-        pickerPanel = findViewById(R.id.pickerPanel);
-        picker = (TextView) findViewById(R.id.picker);
+        exposureBar = (SpreadBar) findViewById(R.id.exposureBar);
+        pickerPanel = (MenuView) findViewById(R.id.pickerPanel);
+        filmName = (TextView) findViewById(R.id.filmName);
+        bottomBar = findViewById(R.id.bottomBar);
         message = (TextView) findViewById(R.id.message);
         keyInfo = (TextView) findViewById(R.id.keyInfo);
         root = (RelativeLayout) findViewById(R.id.root);
@@ -291,6 +301,7 @@ public class FilmSimActivity extends Activity implements SurfaceHolder.Callback,
         openLog();
         notifyAppInfo();
         restorePrefs();
+        flashName();
         File dcim = new File(Environment.getExternalStorageDirectory(), "DCIM");
         knownPhoto = newestPhoto(dcim);
         knownJpeg = newestJpeg(dcim);
@@ -743,12 +754,13 @@ public class FilmSimActivity extends Activity implements SurfaceHolder.Callback,
     }
 
     private void selectFilm(FilmLibrary.Film f) {
+        if (f != null && f.isDefault()) f = null;
         if (f == film) return;
         film = f;
         look = null;
         bypass = false;
         applyLook();
-        refreshFilmBar();
+        flashName();
         if (f != null && SPEKTRAFILM.equals(f.brand) && !menuOpen) {
             showMessage(SPEKTRAFILM_CREDIT);
         } else if (f != null && DEVELOP.equals(f.brand) && !menuOpen) {
@@ -762,9 +774,12 @@ public class FilmSimActivity extends Activity implements SurfaceHolder.Callback,
     private void stepFilm(int dir) {
         List<FilmLibrary.Film> all = library.all();
         if (all.isEmpty()) return;
-        int i = film == null ? (dir > 0 ? -1 : 0) : all.indexOf(film);
+        FilmLibrary.Film cur = film != null ? film : library.defaultFilm();
+        int i = cur != null && all.indexOf(cur) >= 0 ? all.indexOf(cur) : (dir > 0 ? -1 : 0);
         i = (i + dir + all.size()) % all.size();
         selectFilm(all.get(i));
+        // with the info hidden nothing else says which look the wheel landed on
+        if (!overlay) showMessage(all.get(i).name);
     }
 
     private void cycleStrength() {
@@ -772,7 +787,7 @@ public class FilmSimActivity extends Activity implements SurfaceHolder.Callback,
         for (int k = 0; k < STRENGTHS.length; k++) if (STRENGTHS[k] == strength) i = k;
         strength = STRENGTHS[(i + 1) % STRENGTHS.length];
         applyLook();
-        refreshFilmBar();
+        flashName();
         showMessage("Strength " + strength + "%");
     }
 
@@ -807,19 +822,28 @@ public class FilmSimActivity extends Activity implements SurfaceHolder.Callback,
         menuOpen = true;
         menuRow = row;
         List<String> brands = menuBrands();
-        menuBrand = film != null ? Math.max(0, brands.indexOf(film.brand)) : 0;
+        FilmLibrary.Film cur = film != null ? film : library.defaultFilm();
+        menuBrand = cur != null ? Math.max(0, brands.indexOf(cur.brand)) : 0;
         List<FilmLibrary.Film> list = menuFilms(brands.get(menuBrand));
-        menuFilm = film != null ? Math.max(0, list.indexOf(film)) : 0;
+        menuFilm = cur != null ? Math.max(0, list.indexOf(cur)) : 0;
         refreshMenu();
     }
 
     private void closeMenu() {
+        // a look picked a moment ago has not been applied yet: do it now, before the menu goes away
+        if (menuOpen && menuApplyPending) {
+            handler.removeCallbacks(menuApply);
+            menuApply.run();
+        }
         menuOpen = false;
+        flashName();
         refreshMenu();
     }
 
     private void menuMove(int dir) {
-        menuRow = (menuRow + dir + MENU_ROWS.length) % MENU_ROWS.length;
+        do {
+            menuRow = (menuRow + dir + MENU_ROWS.length) % MENU_ROWS.length;
+        } while (menuRow == ROW_BRAND && menuBrands().size() < 2);
         refreshMenu();
     }
 
@@ -843,7 +867,7 @@ public class FilmSimActivity extends Activity implements SurfaceHolder.Callback,
             case ROW_STRENGTH:
                 strength = Math.max(0, Math.min(100, strength + dir * 5));
                 applyLook();
-                refreshFilmBar();
+                flashName();
                 break;
             case ROW_WB:
                 if (!wbModes.isEmpty()) {
@@ -1006,13 +1030,17 @@ public class FilmSimActivity extends Activity implements SurfaceHolder.Callback,
     }
 
     /** Applies the highlighted film after a short pause, so scrolling quickly doesn't flood the pipeline. */
+    private boolean menuApplyPending;
+
     private void scheduleMenuFilm() {
+        menuApplyPending = true;
         handler.removeCallbacks(menuApply);
         handler.postDelayed(menuApply, 250);
     }
 
     private final Runnable menuApply = new Runnable() {
         public void run() {
+            menuApplyPending = false;
             if (!menuOpen) return;
             List<String> brands = menuBrands();
             List<FilmLibrary.Film> list = menuFilms(brands.get(Math.min(menuBrand, brands.size() - 1)));
@@ -1036,40 +1064,44 @@ public class FilmSimActivity extends Activity implements SurfaceHolder.Callback,
             filmValue = cur.name + "  " + stars(cur) + (isFavourite(cur) ? " \u2665" : "")
                     + "   (" + (Math.min(menuFilm, list.size() - 1) + 1) + "/" + list.size() + ")";
         }
+        int lowest = brands.size() > 1 ? 0 : 1;
+        if (menuRow < lowest) menuRow = ROW_FILM;
         String[] values = {
             brand + "   (" + (menuBrand + 1) + "/" + brands.size() + ")",
             filmValue,
             strength + "%",
             wbModes.isEmpty() ? "n/a" : wbLabel(wbMode, kelvin),
-            WB_KELVIN.equals(wbMode) ? kelvin + "K" : "off  (turn to use Kelvin)",
+            WB_KELVIN.equals(wbMode) ? kelvin + "K" : "Off",
             droLabel(),
             halation ? "On" : "Off",
-            grain == GRAIN_AUTO ? "Auto  (by film speed: " + GRAIN_NAMES[grainFor(film)] + ")" : GRAIN_NAMES[grain],
-            lightLeak ? "On  (random each shot)" : "Off",
+            grain == GRAIN_AUTO ? "Auto  (" + GRAIN_NAMES[grainFor(film)] + ")" : GRAIN_NAMES[grain],
+            lightLeak ? "On  (random)" : "Off",
             largeCopy ? "Large  (3000 px, slow)" : "Small  (1500 px, fast)",
             frontDial == TURN_DEFAULT ? "Default  (ISO)" : TURN_NAMES[frontDial],
-            rearDial == TURN_DEFAULT ? "Default  (shutter in S/M, EV in P/A)" : TURN_NAMES[rearDial],
+            rearDial == TURN_DEFAULT ? "Default  (shutter / EV)" : TURN_NAMES[rearDial],
             rawModes.isEmpty() ? "n/a" : rawLabel(rawMode.length() > 0 ? rawMode : rawModes.get(0)),
         };
-        StringBuilder sb = new StringBuilder();
-        // a short window of rows around the highlighted one keeps the picture in view
-        int first = Math.max(0, Math.min(menuRow - MENU_WINDOW / 2, MENU_ROWS.length - MENU_WINDOW));
-        for (int i = first; i < first + MENU_WINDOW; i++) {
-            String label = MENU_ROWS[i];
-            sb.append(i == menuRow ? "> " : "  ").append(label);
-            for (int k = label.length(); k < 10; k++) sb.append(' ');
-            sb.append(i == menuRow ? "<  " + values[i] + "  >" : "   " + values[i]).append('\n');
-        }
-        sb.append(menuRow + 1).append('/').append(MENU_ROWS.length).append("  up/down: row   left/right: change   Fn: close");
-        if ((menuRow == ROW_FILM || menuRow == ROW_BRAND) && SPEKTRAFILM.equals(brand)) sb.append("\n").append(SPEKTRAFILM_CREDIT);
-        else if ((menuRow == ROW_FILM || menuRow == ROW_BRAND) && DEVELOP.equals(brand)) sb.append("\n").append(DEVELOP_CREDIT);
-        else if (menuRow == ROW_FILM) sb.append("\nC2: favourite   Delete: no film");
-        else if (menuRow >= ROW_HALATION && menuRow <= ROW_SIZE) sb.append("\nAdded after the shot to a copy in FILMSIM/DEV");
-        else if (menuRow == ROW_FRONT || menuRow == ROW_REAR) sb.append("\nAperture needs a lens the camera can control");
-        picker.setText(sb.toString());
+        // rows up to D-Range change the live picture, so they stay in a short panel over it
+        boolean full = menuRow > ROW_DRO;
+        int window = full ? FULL_ROWS : COMPACT_ROWS;
+        int first = Math.max(lowest, Math.min(menuRow - window / 2, MENU_ROWS.length - window));
+        String[] labels = new String[window];
+        String[] shown = new String[window];
+        System.arraycopy(MENU_ROWS, first, labels, 0, window);
+        System.arraycopy(values, first, shown, 0, window);
+        String foot = (menuRow + 1 - lowest) + "/" + (MENU_ROWS.length - lowest) + "   Up/Down: row   Left/Right: change   Fn: close";
+        if ((menuRow == ROW_FILM || menuRow == ROW_BRAND) && SPEKTRAFILM.equals(brand)) foot += "\n" + SPEKTRAFILM_CREDIT;
+        else if ((menuRow == ROW_FILM || menuRow == ROW_BRAND) && DEVELOP.equals(brand)) foot += "\n" + DEVELOP_CREDIT;
+        else if (menuRow == ROW_FILM) foot += "\nC2: favourite   Delete: default colour\nStars: match to real film.  \u25c6: own design";
+        else if (menuRow == ROW_KELVIN) foot += "\nChanging this switches white balance to Kelvin";
+        else if (menuRow == ROW_DRO) foot += "\nHigher level: more highlight and shadow detail";
+        else if (menuRow >= ROW_HALATION && menuRow <= ROW_SIZE) foot += "\nAdded after the shot to a copy in FILMSIM/DEV";
+        else if (menuRow == ROW_FRONT || menuRow == ROW_REAR) foot += "\nAperture needs a lens the camera can control";
+        pickerPanel.show(labels, shown, menuRow - first, foot, full, bottomBar);
     }
 
     private static String stars(FilmLibrary.Film f) {
+        if (f.isDefault()) return "";
         if (f.designed()) return "\u25c6";
         int s = f.stars();
         return s == 3 ? "★★★" : s == 2 ? "★★☆" : "★☆☆";
@@ -1123,7 +1155,7 @@ public class FilmSimActivity extends Activity implements SurfaceHolder.Callback,
 
     private String droLabel() {
         if (droModes.isEmpty()) return "n/a";
-        return dro == 0 ? "Off" : dro == 1 ? "Auto" : "Level " + (dro - 1) + "  (more highlight and shadow detail)";
+        return dro == 0 ? "Off" : dro == 1 ? "Auto" : "Level " + (dro - 1);
     }
 
     private static String wbLabel(String mode, int k) {
@@ -1389,7 +1421,7 @@ public class FilmSimActivity extends Activity implements SurfaceHolder.Callback,
         } catch (Throwable t) {
             log("cancelTakePicture failed: " + t);
         }
-        final String label = film == null || bypass ? "No film" : film.brand + " " + film.name + " " + strength + "%";
+        final String label = film == null || bypass ? "Default colour" : film.brand + " " + film.name + " " + strength + "%";
         shotFilm = bypass ? null : film;
         final long shotTime = System.currentTimeMillis();
         runOnUiThread(new Runnable() {
@@ -1520,7 +1552,8 @@ public class FilmSimActivity extends Activity implements SurfaceHolder.Callback,
         darkMenuOpen = false;
         surfaceView.setVisibility(View.GONE);
         filmBar.setVisibility(View.GONE);
-        exposureBar.setVisibility(View.GONE);
+        bottomBar.setVisibility(View.GONE);
+        filmName.setVisibility(View.GONE);
         setOverlayColour(true);
         playView = new OptimizedImageView(this);
         // just above the live view surface, below the info line
@@ -1615,35 +1648,7 @@ public class FilmSimActivity extends Activity implements SurfaceHolder.Callback,
     }
 
     private boolean onPlaybackKey(int scan) {
-        if (darkMenuOpen) {
-            switch (scan) {
-                case ScalarInput.ISV_KEY_UP:
-                    darkRow = (darkRow + DARK_ROWS.length - 1) % DARK_ROWS.length;
-                    refreshDarkMenu();
-                    return true;
-                case ScalarInput.ISV_KEY_DOWN:
-                    darkRow = (darkRow + 1) % DARK_ROWS.length;
-                    refreshDarkMenu();
-                    return true;
-                case ScalarInput.ISV_KEY_RIGHT:
-                case ScalarInput.ISV_DIAL_KURU_CLOCKWISE:
-                case ScalarInput.ISV_DIAL_3_CLOCKWISE:
-                case ScalarInput.ISV_DIAL_1_CLOCKWISE:
-                case ScalarInput.ISV_DIAL_2_CLOCKWISE:
-                    darkMenuChange(1);
-                    return true;
-                case ScalarInput.ISV_KEY_LEFT:
-                case ScalarInput.ISV_DIAL_KURU_COUNTERCW:
-                case ScalarInput.ISV_DIAL_3_COUNTERCW:
-                case ScalarInput.ISV_DIAL_1_COUNTERCW:
-                case ScalarInput.ISV_DIAL_2_COUNTERCW:
-                    darkMenuChange(-1);
-                    return true;
-                case ScalarInput.ISV_KEY_FN:
-                    closeDarkMenu();
-                    return true;
-            }
-        }
+        // playback is for looking only: browse, see the details, go back
         switch (scan) {
             case ScalarInput.ISV_KEY_RIGHT:
             case ScalarInput.ISV_DIAL_KURU_CLOCKWISE:
@@ -1654,43 +1659,6 @@ public class FilmSimActivity extends Activity implements SurfaceHolder.Callback,
             case ScalarInput.ISV_DIAL_KURU_COUNTERCW:
             case ScalarInput.ISV_DIAL_3_COUNTERCW:
                 stepPhoto(-1);
-                return true;
-            // darkroom: up/down or the front/rear dials try films on the photo on screen
-            case ScalarInput.ISV_KEY_DOWN:
-            case ScalarInput.ISV_DIAL_1_CLOCKWISE:
-            case ScalarInput.ISV_DIAL_2_CLOCKWISE:
-                stepDarkFilm(1);
-                return true;
-            case ScalarInput.ISV_KEY_UP:
-            case ScalarInput.ISV_DIAL_1_COUNTERCW:
-            case ScalarInput.ISV_DIAL_2_COUNTERCW:
-                stepDarkFilm(-1);
-                return true;
-            case ScalarInput.ISV_KEY_FN:
-                openDarkMenu();
-                return true;
-            case ScalarInput.ISV_KEY_CUSTOM2:
-                if (darkFilm != null) {
-                    int i = 0;
-                    while (i < STRENGTHS.length && STRENGTHS[i] != darkStrength) i++;
-                    darkStrength = STRENGTHS[(i + 1) % STRENGTHS.length];
-                    showDeveloped = true;
-                    requestPreview();
-                    refreshPlayInfo();
-                    refreshDarkMenu();
-                }
-                return true;
-            case ScalarInput.ISV_KEY_ENTER:
-                saveDarkroomCopy();
-                return true;
-            case ScalarInput.ISV_KEY_DELETE:
-            case ScalarInput.ISV_KEY_SK2:
-                if (darkFilm != null) {
-                    darkFilm = null;
-                    darkLook = null;
-                    closeDarkMenu();
-                    showPhoto();
-                }
                 return true;
             case ScalarInput.ISV_KEY_PLAY:
             case ScalarInput.ISV_KEY_S1_1:
@@ -1837,26 +1805,15 @@ public class FilmSimActivity extends Activity implements SurfaceHolder.Callback,
     /** The two lines under the photo: what is on screen, and what the buttons do. */
     private void refreshPlayInfo() {
         if (!playback) return;
-        String head;
-        if (darkFilm != null) {
-            head = showDeveloped ? "PREVIEW  " + darkFilm.brand + " " + darkFilm.name + "  " + darkStrength + "%"
-                    : "ORIGINAL (C1: preview)";
-        } else {
-            head = !playHasDev ? "" : playDevShown ? "COPY (C1: original)" : "ORIGINAL (C1: copy)";
-        }
+        String head = !playHasDev ? "" : playDevShown ? "DEVELOPED COPY (C1: original)" : "ORIGINAL (C1: developed copy)";
         String filmUsed = shotFilms.get(playName.toUpperCase());
         StringBuilder sb = new StringBuilder();
-        if (head.length() > 0) sb.append(head).append("   ");
+        if (head.length() > 0) sb.append(head).append('\n');
         sb.append(playName).append("   ");
-        if (filmUsed != null) sb.append("shot on ").append(filmUsed).append("   ");
         sb.append(playExif).append(playIndex + 1).append('/').append(playFiles.size());
         if (developing > 0) sb.append("   saving ").append(developing).append("...");
-        // one line while the darkroom menu is open: the menu sits just above and has its own key hints
-        if (!darkMenuOpen) {
-            sb.append('\n');
-            if (darkFilm != null) sb.append("up/down: film   Fn: brands   C2: strength   centre: save copy   Delete: no film");
-            else sb.append("< > browse   up/down: try a film   Fn: film menu   Play: back");
-        }
+        sb.append("\nLook: ").append(filmUsed != null ? filmUsed : "not shot with Film Sim");
+        sb.append("\nLeft/Right: browse   Play: back");
         playInfo.setText(sb.toString());
     }
 
@@ -1980,15 +1937,15 @@ public class FilmSimActivity extends Activity implements SurfaceHolder.Callback,
             filmValue = cur.name + "  " + stars(cur) + (isFavourite(cur) ? " \u2665" : "") + "   (" + (k + 1) + "/" + list.size() + ")";
         }
         String[] values = {brands.get(darkBrand) + "   (" + (darkBrand + 1) + "/" + brands.size() + ")", filmValue, darkStrength + "%"};
-        StringBuilder sb = new StringBuilder();
-        for (int i = 0; i < DARK_ROWS.length; i++) {
-            String label = DARK_ROWS[i];
-            sb.append(i == darkRow ? "> " : "  ").append(label);
-            for (int k = label.length(); k < 10; k++) sb.append(' ');
-            sb.append(i == darkRow ? "<  " + values[i] + "  >" : "   " + values[i]).append('\n');
+        String[] labels = DARK_ROWS;
+        int lowest = brands.size() > 1 ? 0 : 1;
+        if (darkRow < lowest) darkRow = 1;
+        if (lowest > 0) {
+            labels = new String[] {DARK_ROWS[1], DARK_ROWS[2]};
+            values = new String[] {values[1], values[2]};
         }
-        sb.append("up/down: row   left/right: change   centre: save copy   Fn: close");
-        picker.setText(sb.toString());
+        pickerPanel.show(labels, values, darkRow - lowest,
+                "Up/Down: row   Left/Right: change   Centre: save copy   Fn: close", false, playInfo);
         pickerPanel.setVisibility(View.VISIBLE);
     }
 
@@ -2376,7 +2333,7 @@ public class FilmSimActivity extends Activity implements SurfaceHolder.Callback,
                 if (film != null) {
                     bypass = !bypass;
                     applyLook();
-                    refreshFilmBar();
+                    flashName();
                     showMessage(bypass ? "Film off (C1 to compare)" : film.name);
                 }
                 return true;
@@ -2391,7 +2348,7 @@ public class FilmSimActivity extends Activity implements SurfaceHolder.Callback,
             case ScalarInput.ISV_KEY_SK2:
                 if (menuOpen && menuRow == ROW_FILM) {
                     selectFilm(null);
-                    showMessage("No film");
+                    showMessage("Default colour");
                 }
                 return true;
             case ScalarInput.ISV_KEY_PLAY:
@@ -2441,9 +2398,14 @@ public class FilmSimActivity extends Activity implements SurfaceHolder.Callback,
                 return true;
             case ScalarInput.ISV_KEY_MENU:
             case ScalarInput.ISV_KEY_SK1:
-                if (playback) closePlayback(true);
+                // one press: the menu (or back out of what is open); two quick presses: leave the app
+                long now = System.currentTimeMillis();
+                boolean twice = now - lastMenuPress < DOUBLE_PRESS_MS;
+                lastMenuPress = twice ? 0 : now;
+                if (twice) exitApp();
+                else if (playback) closePlayback(true);
                 else if (menuOpen) closeMenu();
-                else exitApp();
+                else openMenu(menuRow);
                 return true;
         }
         return true;
@@ -2460,7 +2422,7 @@ public class FilmSimActivity extends Activity implements SurfaceHolder.Callback,
         }
         if (developer.pending() > 0 && System.currentTimeMillis() > exitConfirmUntil) {
             exitConfirmUntil = System.currentTimeMillis() + 3000;
-            showMessage("Still developing a copy. Press MENU again to stop it and exit");
+            showMessage("Still developing a copy. Double-press MENU again to stop it and exit");
             return;
         }
         developer.cancel();
@@ -2493,48 +2455,64 @@ public class FilmSimActivity extends Activity implements SurfaceHolder.Callback,
         refreshMenu();
     }
 
+    private long nameUntil;
+    private static final long NAME_MS = 3000;
+    private final Runnable hideName = new Runnable() {
+        public void run() {
+            refreshFilmBar();
+            repaintSoon();
+        }
+    };
+
+    /** Shows the look name for a few seconds, then lets the picture be clean again. */
+    private void flashName() {
+        nameUntil = System.currentTimeMillis() + NAME_MS;
+        handler.removeCallbacks(hideName);
+        handler.postDelayed(hideName, NAME_MS + 50);
+        refreshFilmBar();
+    }
+
     private void refreshFilmBar() {
-        filmBar.setVisibility(overlay || recording ? View.VISIBLE : View.GONE);
-        String prefix = "";
+        String status = "";
         if (recording) {
             int sec = recTime > 100000 ? recTime / 1000 : Math.max(0, recTime);
-            prefix = "\u25cf REC " + (sec / 60) + ":" + String.format("%02d", sec % 60) + "    ";
+            status = "\u25cf REC " + (sec / 60) + ":" + String.format("%02d", sec % 60);
         } else if (writingVideo) {
-            prefix = "Saving video...    ";
+            status = "Saving video...";
         } else if (movieMode) {
-            prefix = "VIDEO (MOVIE to record)    ";
+            status = "Video";
         }
-        if (developing > 0) prefix += "Developing " + developing + "...    ";
+        if (developing > 0) status += (status.length() > 0 ? "   " : "") + "Developing " + developing + "...";
+        SpannableString statusText = new SpannableString(status);
+        if (status.startsWith("\u25cf")) statusText.setSpan(new DotSpan(0xFFE0001A), 0, 1, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        filmBar.setText(statusText);
+        filmBar.setTextColor(recording ? 0xFFE0001A : 0xFFFFFFFF);
+        filmBar.setVisibility(!playback && status.length() > 0 && (overlay || recording) ? View.VISIBLE : View.GONE);
+
+        filmName.setVisibility(!playback && overlay && (menuOpen || System.currentTimeMillis() < nameUntil) ? View.VISIBLE : View.GONE);
         if (film == null) {
-            filmBar.setText(prefix + "No film   (Fn: menu)");
-        } else {
-            filmBar.setText(prefix + film.brand + "  " + film.name + "   " + stars(film) + "   "
-                    + (bypass ? "OFF (C1)" : strength + "%"));
+            filmName.setText("Default");
+            return;
         }
-        filmBar.setTextColor(recording ? 0xFFFF5050 : 0xFFF2C46B);
+        String text = "\u25cf " + film.name + (bypass ? "  off" : strength < 100 ? "  " + strength + "%" : "");
+        SpannableString marked = new SpannableString(text);
+        marked.setSpan(new DotSpan(bypass ? 0xFF909090 : 0xFFE0001A), 0, 1, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        filmName.setText(marked);
     }
 
     private void refreshExposureBar() {
-        exposureBar.setVisibility(overlay ? View.VISIBLE : View.GONE);
-        StringBuilder sb = new StringBuilder();
-        sb.append(modeLetter()).append("    ").append(formatShutter()).append("    ");
-        if (aperture > 0) sb.append(formatAperture()).append("    ");
-        if (iso == 0) {
-            sb.append("ISO AUTO");
-            if (autoIso > 0) sb.append(" (").append(autoIso).append(')');
-        } else {
-            sb.append("ISO ").append(iso);
-        }
-        sb.append("    ").append(wbLabel(wbMode, kelvin));
+        bottomBar.setVisibility(overlay ? View.VISIBLE : View.GONE);
+        // each reading is its own item so the row can spread them evenly across the screen
+        List<String> items = new ArrayList<String>();
+        items.add(modeLetter());
+        items.add(formatShutter());
+        if (aperture > 0) items.add(formatAperture());
+        items.add(iso > 0 ? "ISO " + iso : autoIso > 0 ? "ISO " + autoIso : "ISO Auto");
         float ev = evIndex * evStep;
-        sb.append("    ").append(ev >= 0 ? "+" : "").append(String.format("%.1f", ev)).append(" EV");
-        if ("manual-exposure".equals(sceneMode) && meterLevel != Integer.MIN_VALUE) {
-            sb.append("    meter ").append(meterLevel);
-        }
-        if (magIndex >= 0) {
-            sb.append("    zoom x").append(String.format("%.1f", magLevels.get(magIndex) / 100f));
-        }
-        exposureBar.setText(sb.toString());
+        items.add((ev > 0 ? "+" : "") + String.format("%.1f", ev));
+        if (wbMode != null && !"auto".equals(wbMode)) items.add(wbLabel(wbMode, kelvin));
+        if (magIndex >= 0) items.add("x" + String.format("%.1f", magLevels.get(magIndex) / 100f));
+        exposureBar.setItems(items.toArray(new String[items.size()]));
     }
 
     private String modeLetter() {
@@ -2568,7 +2546,7 @@ public class FilmSimActivity extends Activity implements SurfaceHolder.Callback,
     /** Full repaints over the next few frames, so every screen buffer drops whatever was just hidden. */
     private void repaintSoon() {
         root.invalidate();
-        for (int delay : new int[] {40, 100, 200, 350}) {
+        for (int delay : new int[] {40, 100, 200, 350, 700, 1200}) {
             handler.postDelayed(repaint, delay);
         }
     }

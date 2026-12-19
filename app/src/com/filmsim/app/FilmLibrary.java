@@ -13,6 +13,9 @@ import java.util.List;
 
 /** The film stocks bundled in assets/films.txt, grouped by brand in file order. */
 public class FilmLibrary {
+    /** Marks the entry that switches every look off, so the camera shows its own colour. */
+    public static final String DEFAULT_FILE = "default";
+
     public static class Film {
         public final String file;
         public final String name;
@@ -34,6 +37,10 @@ public class FilmLibrary {
             this.type = type;
             this.error = error;
             this.external = external;
+        }
+
+        public boolean isDefault() {
+            return external == null && DEFAULT_FILE.equals(file);
         }
 
         /** Designed directly in the camera's model, so it reproduces exactly (error stored as -1). */
@@ -87,6 +94,10 @@ public class FilmLibrary {
         return out;
     }
 
+    public Film defaultFilm() {
+        return find(DEFAULT_FILE);
+    }
+
     public Film find(String file) {
         for (Film f : films) {
             if (f.file.equals(file)) return f;
@@ -106,6 +117,12 @@ public class FilmLibrary {
     }
 
     public static Look load(AssetManager assets, Film film) throws IOException {
+        if (film.isDefault()) {
+            Look plain = new Look();
+            for (int i = 0; i < 1024; i++) plain.gamma[i] = i;
+            plain.matrix[0] = plain.matrix[4] = plain.matrix[8] = 1024;
+            return plain;
+        }
         DataInputStream in = new DataInputStream(film.external != null
                 ? new FileInputStream(film.external) : assets.open("films/" + film.file));
         try {

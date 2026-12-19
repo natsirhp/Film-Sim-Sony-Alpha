@@ -1,3 +1,4 @@
+default|Default|Default|Camera|-1
 00.bin|664|Polaroid|Black & white|7.9
 01.bin|665|Polaroid|Instant|11.1
 02.bin|665 Negative|Polaroid|Instant|10.5
@@ -357,3 +358,14 @@
 356.bin|Kodak Vision3 250D|Develop|Cine|9.6
 357.bin|Kodak Vision3 500T|Develop|Cine|9.8
 358.bin|Kodak Vision3 50D|Develop|Cine|9.8
+359.bin|Natural|Leica|Colour|-1.0
+360.bin|Vivid|Leica|Colour|-1.0
+361.bin|Classic|Leica|Colour|-1.0
+362.bin|Contemporary|Leica|Colour|-1.0
+363.bin|Eternal|Leica|Colour|-1.0
+364.bin|Chrome|Leica|Colour|-1.0
+365.bin|Teal|Leica|Colour|-1.0
+366.bin|Brass|Leica|Colour|-1.0
+367.bin|Selenium|Leica|Black & white|-1.0
+368.bin|Sepia|Leica|Black & white|-1.0
+369.bin|Monochrome HC|Leica|Black & white|-1.0

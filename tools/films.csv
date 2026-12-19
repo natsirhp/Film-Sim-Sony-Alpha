@@ -364,3 +364,14 @@ dev_kodak_vision3_200t.cube|Kodak Vision3 200T|Develop|Cine|photo
 dev_kodak_vision3_250d.cube|Kodak Vision3 250D|Develop|Cine|photo
 dev_kodak_vision3_500t.cube|Kodak Vision3 500T|Develop|Cine|photo
 dev_kodak_vision3_50d.cube|Kodak Vision3 50D|Develop|Cine|photo
+design:rf_natural|Natural|Leica-like|Colour
+design:rf_vivid|Vivid|Leica-like|Colour
+design:rf_classic|Classic|Leica-like|Colour
+design:rf_contemporary|Contemporary|Leica-like|Colour
+design:rf_eternal|Eternal|Leica-like|Colour
+design:rf_chrome|Chrome|Leica-like|Colour
+design:rf_teal|Teal|Leica-like|Colour
+design:rf_brass|Brass|Leica-like|Colour
+design:rf_selenium|Selenium|Leica-like|Black & white
+design:rf_sepia|Sepia|Leica-like|Black & white
+design:rf_mono_hc|Monochrome HC|Leica-like|Black & white
